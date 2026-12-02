@@ -39,8 +39,5 @@
     "url": "https://github.com/sponsors/CoCreateJS"
   },
   "type": "module",
-  "main": "./src/index.js",
-  "dependencies": {
-    "@cocreate/cluster": "^3.0.0"
-  }
+  "main": "./src/index.js"
 }

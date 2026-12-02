@@ -26,7 +26,7 @@ https://cocreatejs.com/docs/cron
 - [Cron Expression Parsing Engine](#cron-expression-parsing-engine)
 - [Cluster Coordination & Job Assignment](#cluster-coordination--job-assignment)
 - [Programmatic API Reference](#programmatic-api-reference)
-- [Database Integration & CRUD Events](#database-integration--crud-events)
+- [Database polling](#database-polling)
 - [Environment Variables](#environment-variables)
 - [Announcements](#announcements)
 - [Roadmap](#roadmap)
@@ -42,7 +42,7 @@ https://cocreatejs.com/docs/cron
 
 It supports both traditional 5-part Unix cron expressions and rich JSON schedule objects with advanced scheduling capabilities including time zones, skip dates, end-of-month execution, date ranges, and human-readable scheduling.
 
-Built as a native, zero-dependency service, it combines real-time CRUD event listeners with a resilient polling engine to coordinate scheduled jobs safely across multi-server and multi-worker deployments using atomic job assignment.
+Cron discovers scheduled jobs by polling CoCreateDB for the organizations active on the worker.
 
 ---
 
@@ -52,7 +52,7 @@ Built as a native, zero-dependency service, it combines real-time CRUD event lis
 - **Dual Scheduling Syntax** — Supports traditional cron expressions and structured JSON schedule objects.
 - **UTC-First Scheduling** — Performs scheduling calculations in UTC while supporting localized execution using IANA time zones.
 - **End-of-Month Support** — Supports `"L"` and `"end-of-month"` keywords, including leap-year awareness.
-- **Hybrid Scheduler** — Combines database polling with real-time CRUD event listeners for reliable execution.
+- **Database polling** — Reads scheduled jobs on startup and every five minutes.
 - **Cluster Safe** — Coordinates execution using `organization_id`, `clusterId`, `serverId`, and `workerId` ownership to prevent duplicate execution.
 - **Integrated Action Routing** — Executes internal server actions, webhooks, or WebSocket broadcasts through the CoCreate platform.
 
@@ -63,7 +63,7 @@ Built as a native, zero-dependency service, it combines real-time CRUD event lis
 The scheduler continuously polls the platform database looking for jobs scheduled within the next five-minute execution window. Eligible jobs are atomically claimed before being scheduled in memory using precise `setTimeout()` timers.
 
 ```text
-Database / CRUD Event
+Database poll
           │
           ▼
 Evaluate Next UTC Execution
@@ -117,7 +117,7 @@ yarn add @cocreate/cron
 
 > **Note**
 >
-> When used alongside `@cocreate/cluster`, the cron service initializes automatically.
+> CoCreate Server initializes Cron in its workers. Other hosts can call `cron.init(server)` once DB is ready.
 
 ---
 
@@ -139,7 +139,7 @@ console.log(nextRun);
 ## Create a Scheduled Job
 
 ```javascript
-await crud.send({
+await server.db.send({
 	method: "object.create",
 	array: "cron-job",
 	organization_id: "org_102938",
@@ -235,21 +235,20 @@ Supported syntax:
 
 # Cluster Coordination & Job Assignment
 
-To prevent duplicate execution, scheduled jobs are atomically assigned to a server and worker before execution.
+Before arming a timer, the worker saves its server and worker IDs on the job.
 
 Example assignment:
 
 ```json
 {
 	"status": "assigned",
-	"clusterId": "default-cluster",
 	"serverId": "srv_instance_84f92a",
 	"workerId": 2,
 	"organization_id": "org_30192"
 }
 ```
 
-If a worker exits before execution completes, polling automatically detects stale assignments and safely reassigns work to another available worker.
+Job assignment metadata records the worker that scheduled a job. It does not guarantee exclusive execution when an organization is active on multiple workers.
 
 ---
 
@@ -304,38 +303,17 @@ await cronJobs.pollForCronJobs();
 
 ---
 
-## handleCrudEvent(data)
+# Database polling
 
-Updates in-memory schedules after CRUD operations.
+Cron listens for the worker process's `orgConnected` and `orgDisconnected`
+events. It polls an organization when it becomes active and every five minutes
+while it stays active. It reads the `cron-job` array in the organization's
+configured storage and database scopes. A new job is eligible on the next poll,
+which arms timers for jobs due within five minutes.
 
-```javascript
-process.emit("crud-event", {
-	array: "cron-job",
-	method: "object.update",
-	object: [updatedJob]
-});
-```
-
----
-
-# Database Integration & CRUD Events
-
-`@cocreate/cron` automatically listens for platform CRUD events using:
-
-```javascript
-process.on("crud-event");
-```
-
-### Supported Events
-
-| Event | Behavior |
-|--------|----------|
-| `object.create` | Calculates next execution time and schedules the job. |
-| `object.update` | Recalculates the schedule and updates timers. |
-| `object.delete` | Cancels timers and releases resources. |
-| `active: false` | Stops scheduling and marks the job inactive. |
-
-Organization updates also synchronize job summaries into the parent `organizations` collection.
+Disconnect cancels that organization's pending timers and polling. An action
+already running can finish. Workers do not elect a single Cron owner yet.
+Cron submits legacy target messages as `cron.action` through `server.send`.
 
 ---
 

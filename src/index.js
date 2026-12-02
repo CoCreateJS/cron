@@ -21,11 +21,12 @@
 // you must obtain a commercial license from CoCreate LLC.
 // For details, visit <https://CoCreateJS.com/licenses/> or contact us at sales@CoCreateJS.com.
 
-import server from '@cocreate/cluster';
-
-let crud = null;
-let socket = null;
-const scheduledJobs = {};
+const pollInterval = 5 * 60 * 1000;
+const activeOrganizations = new Map();
+const scheduledJobs = new Map();
+const runningJobs = new Set();
+let server;
+let interval;
 
 /**
  * Safe helper to retrieve localized or UTC date part names natively.
@@ -330,45 +331,23 @@ function getNextExecutionTime(schedule) {
     return null;
 }
 
-/**
- * Marks the cron job status inside the platform database.
- * Normalizes input array payloads to preserve safety across organization contexts.
- * @private
- * @environment server
- */
-async function updateCronJob(object) {
-    if (!crud) return;
-    try {
-        const cronJobs = Array.isArray(object) ? object : [object];
-        if (cronJobs.length === 0) return;
+function jobScope({ organization_id, storage, database }) {
+    return { organization_id, storage, database };
+}
 
-        for (const job of cronJobs) {
-            await crud.send({
-                method: 'object.update',
-                array: 'cron-jobs',
-                object: [job],
-                upsert: true,
-                organization_id: job.organization_id
-            });
-            console.log(`[@cocreate/cron] Cron job ${job._id} for org ${job.organization_id} updated.`);
-        }
+function jobKey(job) {
+    return JSON.stringify([job.organization_id, job.storage, job.database, job.uuid]);
+}
 
-        if (cronJobs[0].organization_id) {
-            const firstJob = cronJobs[0];
-            await crud.send({
-                method: 'object.update',
-                array: 'organizations',
-                object: {
-                    _id: firstJob.organization_id,
-                    cronJobs
-                },
-                organization_id: process.env.organization_id
-            });
-            console.log(`[@cocreate/cron] Cron job list for org ${firstJob.organization_id} mapped.`);
-        }
-    } catch (error) {
-        console.error('[@cocreate/cron] Error updating cron job records:', error);
-    }
+async function updateCronJob(job) {
+    const { uuid, nextExecutionTime, status, active, serverId, workerId } = job;
+    const result = await server.db.execute({
+        ...jobScope(job),
+        method: 'object.update',
+        array: 'cron-job',
+        object: { uuid, nextExecutionTime, status, active, serverId, workerId }
+    });
+    if (result.success === false) throw new Error(result.error?.join('; ') || 'Unable to update cron job');
 }
 
 /**
@@ -377,19 +356,21 @@ async function updateCronJob(object) {
  * @environment server
  */
 async function triggerJobAction(job) {
-    console.log(`[@cocreate/cron] Triggering pipeline action for job ${job._id}`);
+    console.log(`[@cocreate/cron] Triggering pipeline action for job ${job.uuid}`);
 
     try {
         if (server?.lazyloader?.webhook) {
             await server.lazyloader.webhook(job);
-        } else if (socket && job.action) {
-            await socket.send({
+        } else if (typeof job.action === 'string' && job.action) {
+            await server.send({
+                ...jobScope(job),
+                method: 'cron.action',
                 target: job.action,
                 data: job
             });
         }
     } catch (err) {
-        console.error(`[@cocreate/cron] Action execution failed for job ${job._id}:`, err);
+        console.error(`[@cocreate/cron] Action execution failed for job ${job.uuid}:`, err);
     }
 }
 
@@ -400,26 +381,16 @@ async function triggerJobAction(job) {
  * @environment server
  */
 async function executeCronJob(object) {
-    console.log(`[@cocreate/cron] Executing cron job ${object._id} for org ${object.organization_id}`);
+    console.log(`[@cocreate/cron] Executing cron job ${object.uuid} for org ${object.organization_id}`);
 
-    if (scheduledJobs[object._id]) {
-        delete scheduledJobs[object._id];
-    }
+    const key = jobKey(object);
+    if (runningJobs.has(key)) return;
+    cancelTimer(key);
+    if (!activeOrganizations.has(object.organization_id) || server?.state?.isShuttingDown) return;
+    runningJobs.add(key);
 
     try {
-        if (!object.job && crud) {
-            const data = await crud.send({
-                method: 'object.read',
-                array: 'cron-job',
-                object: { _id: object._id },
-                organization_id: object.organization_id
-            });
-            if (data.object && data.object[0]) {
-                object = { ...data.object[0], ...object };
-            }
-        }
-
-        // Execute target payload / AST action
+        // Dispatch the saved action
         await triggerJobAction(object);
 
         // Recalculate next execution window in UTC
@@ -435,165 +406,135 @@ async function executeCronJob(object) {
 
         await updateCronJob(object);
     } catch (error) {
-        console.error(`[@cocreate/cron] Error executing cron job ${object._id}:`, error);
+        console.error(`[@cocreate/cron] Error executing cron job ${object.uuid}:`, error);
+    } finally {
+        runningJobs.delete(key);
     }
 }
 
-/**
- * Schedules a cron job in-memory to be executed at a specific UTC datetime.
- * @param {Object} object - The cron-job configuration footprint.
- * @public
- * @environment server
- */
+function cancelTimer(key) {
+    clearTimeout(scheduledJobs.get(key)?.timer);
+    scheduledJobs.delete(key);
+}
+
+/** Schedule a job at its saved UTC time. */
 function scheduleCronJob(object) {
-    if (!object || !object._id || !object.nextExecutionTime) return;
+    if (!object?.uuid || !object.nextExecutionTime || !activeOrganizations.has(object.organization_id)) return;
 
-    if (scheduledJobs[object._id]) {
-        clearTimeout(scheduledJobs[object._id]);
-        delete scheduledJobs[object._id];
-    }
+    const key = jobKey(object);
+    if (runningJobs.has(key)) return;
+    cancelTimer(key);
+    const delay = new Date(object.nextExecutionTime).getTime() - Date.now();
+    if (!Number.isFinite(delay)) return;
 
-    const delay = new Date(object.nextExecutionTime) - new Date();
-
-    if (delay <= 0) {
-        executeCronJob(object);
-        return;
-    }
-
-    console.log(`[@cocreate/cron] Scheduling job ${object._id} for org ${object.organization_id} in ${(delay / 1000).toFixed(1)} seconds`);
-
-    const scheduledObj = { ...object };
-
-    scheduledJobs[object._id] = setTimeout(() => {
-        executeCronJob(scheduledObj);
-    }, delay);
+    const job = { ...object };
+    const timer = setTimeout(() => executeCronJob(job), Math.max(0, delay));
+    timer.unref();
+    scheduledJobs.set(key, { timer, job });
 }
 
-/**
- * Handles CRUD events to schedule cron jobs dynamically without array mutation bugs.
- * @param {Object} data - The data object emitted from CRUD operations.
- * @public
- * @environment server
- */
-async function handleCrudEvent(data) {
-    if (!data || data.array !== 'cron-job' || !Array.isArray(data.object)) {
-        return;
-    }
+async function pollScope(scope, isActive) {
+    const result = await server.db.execute({
+        ...scope,
+        method: 'object.read',
+        array: 'cron-job',
+        filter: { query: { active: { $ne: false } }, limit: 0 }
+    });
+    if (!isActive() || result.success === false || !Array.isArray(result.object)) return;
 
-    const updatedJobs = [];
-
-    for (const job of data.object) {
-        if (!job || !job._id) continue;
-
-        if (data.method === 'object.delete' || job.active === false) {
-            if (scheduledJobs[job._id]) {
-                clearTimeout(scheduledJobs[job._id]);
-                delete scheduledJobs[job._id];
-            }
-
-            job.status = data.method === 'object.delete' ? 'deleted' : 'inactive';
-            updatedJobs.push(job);
-            continue;
-        }
-
-        const nextExecutionTime = getNextExecutionTime(job.schedule);
-
-        if (nextExecutionTime) {
-            const timeUntilExecution = new Date(nextExecutionTime) - new Date();
-            job.nextExecutionTime = nextExecutionTime;
-
-            if (timeUntilExecution <= 5 * 60 * 1000 && timeUntilExecution >= 0) {
-                if (!scheduledJobs[job._id]) {
-                    job.status = 'assigned';
-                    job.serverId = server?.vmId || server?.serverId || 'default-server';
-                    job.workerId = server?.workerId !== undefined ? server.workerId : 'standalone';
-                    scheduleCronJob(job);
-                }
-            } else {
-                job.status = 'scheduled';
-            }
-            updatedJobs.push(job);
-        } else {
-            job.active = false;
-            job.status = 'completed';
-            updatedJobs.push(job);
+    const active = new Set();
+    const horizon = Date.now() + pollInterval;
+    for (const record of result.object) {
+        if (!isActive()) return;
+        if (!record?.uuid || record.active === false) continue;
+        const job = { ...record, ...scope };
+        const key = jobKey(job);
+        const when = job.nextExecutionTime ?? getNextExecutionTime(job.schedule);
+        const time = when ? new Date(when).getTime() : NaN;
+        if (!Number.isFinite(time) || time > horizon) continue;
+        active.add(key);
+        job.nextExecutionTime = when;
+        const scheduled = scheduledJobs.get(key);
+        if (scheduled?.job.nextExecutionTime === when && scheduled.job.action === job.action) continue;
+        if (job.status === 'assigned' && job.serverId && job.serverId !== server.id &&
+            time > Date.now() - 60_000) continue;
+        job.status = 'assigned';
+        job.serverId = server.id;
+        job.workerId = server.workerId ?? null;
+        try {
+            await updateCronJob(job);
+            if (isActive()) scheduleCronJob(job);
+        } catch (error) {
+            console.error(`[@cocreate/cron] Unable to schedule job ${job.uuid}:`, error);
         }
     }
 
-    if (updatedJobs.length > 0) {
-        await updateCronJob(updatedJobs);
+    if (!isActive()) return;
+    for (const [key, { job }] of scheduledJobs) {
+        if (job.organization_id === scope.organization_id && job.storage === scope.storage &&
+            job.database === scope.database && !active.has(key)) cancelTimer(key);
     }
 }
 
-/**
- * Polls the platform DB for cron jobs that are scheduled or potentially failed.
- * @public
- * @environment server
- */
-async function pollForCronJobs() {
-    if (!crud) return;
-    console.log(`[@cocreate/cron] [WORKER ${server?.workerId ?? 'standalone'}] Polling for active organizations' cron jobs...`);
-
-    const now = new Date();
-    const fiveMinutesFromNow = new Date(now.getTime() + 5 * 60 * 1000);
-    const oneMinuteAgo = new Date(now.getTime() - 1 * 60 * 1000);
-
+async function pollOrganization(organization_id, entry) {
+    const isActive = () => activeOrganizations.get(organization_id) === entry &&
+        !server.state?.isShuttingDown;
+    if (!isActive() || entry.polling) return;
+    entry.polling = true;
     try {
-        const data = await crud.send({
-            method: 'object.read',
-            array: 'organizations',
-            filter: {
-                query: {
-                    $or: [
-                        {
-                            $and: [
-                                { 'cron-jobs.nextExecutionTime': { $elemMatch: { $lte: fiveMinutesFromNow, $gte: now } } },
-                                { 'cron-jobs.status': { $elemMatch: { $ne: 'assigned' } } },
-                                { 'cron-jobs.active': { $elemMatch: { $ne: false } } }
-                            ]
-                        },
-                        {
-                            $and: [
-                                { 'cron-jobs.nextExecutionTime': { $elemMatch: { $lt: oneMinuteAgo } } },
-                                { 'cron-jobs.status': { $elemMatch: { $eq: 'assigned' } } },
-                                { 'cron-jobs.active': { $elemMatch: { $ne: false } } }
-                            ]
-                        }
-                    ]
-                }
-            },
-            organization_id: process.env.organization_id
-        });
+        const organization = await server.db.getOrganization({ uuid: organization_id });
+        if (!isActive() || !organization?.uuid || organization.error) return;
 
-        if (!data || !data.object) return;
-
-        for (const org of data.object) {
-            const cronJobs = org.cronJobs;
-            if (!cronJobs || !Array.isArray(cronJobs)) continue;
-
-            const organizationId = org.organization_id || org._id;
-            const jobsToUpdate = [];
-
-            for (const job of cronJobs) {
-                if (!job._id || scheduledJobs[job._id]) continue;
-
-                job.status = 'assigned';
-                job.clusterId = 'default-cluster';
-                job.serverId = server?.vmId || server?.serverId || 'default-server';
-                job.workerId = server?.workerId !== undefined ? server.workerId : 'standalone';
-                job.organization_id = organizationId;
-
-                scheduleCronJob(job);
-                jobsToUpdate.push(job);
-            }
-
-            if (jobsToUpdate.length > 0) {
-                await updateCronJob(jobsToUpdate);
-            }
+        const scopes = new Map();
+        function addScope(storage, database) {
+            if (typeof storage !== 'string' || !storage || typeof database !== 'string' || !database) return;
+            scopes.set(JSON.stringify([storage, database]), { organization_id, storage, database });
+        }
+        if (organization_id === (server.organization_id ?? server.uuid)) {
+            addScope(server.db.config?.storage ?? 'production', server.db.config?.database ?? 'app');
+        }
+        for (const host of Array.isArray(organization.host) ? organization.host : []) {
+            addScope(host?.storage, host?.database);
+        }
+        for (const scope of scopes.values()) {
+            if (!isActive()) return;
+            await pollScope(scope, isActive);
         }
     } catch (error) {
-        console.error('[@cocreate/cron] Error polling for cron jobs:', error);
+        console.error(`[@cocreate/cron] Error polling jobs for org ${organization_id}:`, error);
+    } finally {
+        entry.polling = false;
     }
+}
+
+/** Poll the organizations currently active on this worker. */
+async function pollForCronJobs() {
+    for (const [organization_id, entry] of activeOrganizations) {
+        await pollOrganization(organization_id, entry);
+    }
+}
+
+function onOrganizationConnected(organization_id) {
+    if (!organization_id || activeOrganizations.has(organization_id)) return;
+    const entry = { polling: false };
+    activeOrganizations.set(organization_id, entry);
+    void pollOrganization(organization_id, entry);
+}
+
+function onOrganizationDisconnected(organization_id) {
+    activeOrganizations.delete(organization_id);
+    for (const [key, { job }] of scheduledJobs) {
+        if (job.organization_id === organization_id) cancelTimer(key);
+    }
+}
+
+function stop() {
+    clearInterval(interval);
+    interval = undefined;
+    process.off('orgConnected', onOrganizationConnected);
+    process.off('orgDisconnected', onOrganizationDisconnected);
+    server.shutdownHandlers?.delete(stop);
+    for (const organization_id of activeOrganizations.keys()) onOrganizationDisconnected(organization_id);
 }
 
 /**
@@ -602,15 +543,15 @@ async function pollForCronJobs() {
  * @environment server
  */
 async function addToPlatformDB(organization_id, datetime) {
-    if (!crud) return;
+    if (!server?.db) return;
     console.log(`[@cocreate/cron] Adding cron job reference to platform DB for org ${organization_id}`);
 
     try {
-        await crud.send({
+        await server.db.execute({
             method: 'object.read',
             array: 'organizations',
-            object: { _id: organization_id, nextCron: datetime },
-            organization_id: process.env.organization_id
+            object: { uuid: organization_id, nextCron: datetime },
+            organization_id: server.organization_id
         });
         console.log(`[@cocreate/cron] Platform DB updated for org ${organization_id}`);
     } catch (error) {
@@ -624,11 +565,11 @@ async function addToPlatformDB(organization_id, datetime) {
  * @environment server
  */
 async function findNextCronJob(organization_id) {
-    if (!crud) return;
+    if (!server?.db) return;
     console.log(`[@cocreate/cron] Finding next cron job for org ${organization_id}`);
 
     try {
-        const nextJob = await crud.send({
+        const nextJob = await server.db.execute({
             method: 'object.read',
             array: 'cron-job',
             filter: {
@@ -648,43 +589,29 @@ async function findNextCronJob(organization_id) {
     }
 }
 
-/**
- * Self-Activating Auto-Initialization Loop.
- * @public
- * @environment server
- */
-async function init() {
-    if (server && server.isInitialized && server.crud && server.socket) {
-        crud = server.crud;
-        socket = server.socket;
-
-        process.on('crud-event', (event) => {
-            handleCrudEvent(event);
-        });
-
-        pollForCronJobs();
-
-        setInterval(() => {
-            pollForCronJobs();
-        }, 5 * 60 * 1000);
-
-    } else {
-        setTimeout(init, 500);
-    }
+function init(Server) {
+    if (!Server?.db?.execute || !Server.db.getOrganization) throw new Error('Cron requires Server.db.');
+    if (interval) return cron;
+    server = Server;
+    process.on('orgConnected', onOrganizationConnected);
+    process.on('orgDisconnected', onOrganizationDisconnected);
+    (server.shutdownHandlers ??= new Set()).add(stop);
+    interval = setInterval(pollForCronJobs, pollInterval);
+    interval.unref();
+    return cron;
 }
 
-init();
-
-export default {
+const cron = {
     init,
     getNextExecutionTime,
     executeCronJob,
     scheduleCronJob,
-    handleCrudEvent,
     pollForCronJobs,
     addToPlatformDB,
     findNextCronJob
 };
+
+export default cron;
 
 /**
  * A distributed server-side cron scheduler and orchestrator for CoCreate Server.
