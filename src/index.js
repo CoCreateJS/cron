@@ -331,12 +331,12 @@ function getNextExecutionTime(schedule) {
     return null;
 }
 
-function jobScope({ organization_id, storage, database }) {
-    return { organization_id, storage, database };
+function jobScope({ organizationId, storage, database }) {
+    return { organizationId, storage, database };
 }
 
 function jobKey(job) {
-    return JSON.stringify([job.organization_id, job.storage, job.database, job.uuid]);
+    return JSON.stringify([job.organizationId, job.storage, job.database, job.uuid]);
 }
 
 async function updateCronJob(job) {
@@ -381,12 +381,12 @@ async function triggerJobAction(job) {
  * @environment server
  */
 async function executeCronJob(object) {
-    console.log(`[@cocreate/cron] Executing cron job ${object.uuid} for org ${object.organization_id}`);
+    console.log(`[@cocreate/cron] Executing cron job ${object.uuid} for org ${object.organizationId}`);
 
     const key = jobKey(object);
     if (runningJobs.has(key)) return;
     cancelTimer(key);
-    if (!activeOrganizations.has(object.organization_id) || server?.state?.isShuttingDown) return;
+    if (!activeOrganizations.has(object.organizationId) || server?.state?.isShuttingDown) return;
     runningJobs.add(key);
 
     try {
@@ -419,7 +419,7 @@ function cancelTimer(key) {
 
 /** Schedule a job at its saved UTC time. */
 function scheduleCronJob(object) {
-    if (!object?.uuid || !object.nextExecutionTime || !activeOrganizations.has(object.organization_id)) return;
+    if (!object?.uuid || !object.nextExecutionTime || !activeOrganizations.has(object.organizationId)) return;
 
     const key = jobKey(object);
     if (runningJobs.has(key)) return;
@@ -471,26 +471,26 @@ async function pollScope(scope, isActive) {
 
     if (!isActive()) return;
     for (const [key, { job }] of scheduledJobs) {
-        if (job.organization_id === scope.organization_id && job.storage === scope.storage &&
+        if (job.organizationId === scope.organizationId && job.storage === scope.storage &&
             job.database === scope.database && !active.has(key)) cancelTimer(key);
     }
 }
 
-async function pollOrganization(organization_id, entry) {
-    const isActive = () => activeOrganizations.get(organization_id) === entry &&
+async function pollOrganization(organizationId, entry) {
+    const isActive = () => activeOrganizations.get(organizationId) === entry &&
         !server.state?.isShuttingDown;
     if (!isActive() || entry.polling) return;
     entry.polling = true;
     try {
-        const organization = await server.db.getOrganization({ uuid: organization_id });
+        const organization = await server.db.getOrganization({ uuid: organizationId });
         if (!isActive() || !organization?.uuid || organization.error) return;
 
         const scopes = new Map();
         function addScope(storage, database) {
             if (typeof storage !== 'string' || !storage || typeof database !== 'string' || !database) return;
-            scopes.set(JSON.stringify([storage, database]), { organization_id, storage, database });
+            scopes.set(JSON.stringify([storage, database]), { organizationId, storage, database });
         }
-        if (organization_id === (server.organization_id ?? server.uuid)) {
+        if (organizationId === (server.organizationId ?? server.uuid)) {
             addScope(server.db.config?.storage ?? 'production', server.db.config?.database ?? 'app');
         }
         for (const host of Array.isArray(organization.host) ? organization.host : []) {
@@ -501,7 +501,7 @@ async function pollOrganization(organization_id, entry) {
             await pollScope(scope, isActive);
         }
     } catch (error) {
-        console.error(`[@cocreate/cron] Error polling jobs for org ${organization_id}:`, error);
+        console.error(`[@cocreate/cron] Error polling jobs for org ${organizationId}:`, error);
     } finally {
         entry.polling = false;
     }
@@ -509,22 +509,22 @@ async function pollOrganization(organization_id, entry) {
 
 /** Poll the organizations currently active on this worker. */
 async function pollForCronJobs() {
-    for (const [organization_id, entry] of activeOrganizations) {
-        await pollOrganization(organization_id, entry);
+    for (const [organizationId, entry] of activeOrganizations) {
+        await pollOrganization(organizationId, entry);
     }
 }
 
-function onOrganizationConnected(organization_id) {
-    if (!organization_id || activeOrganizations.has(organization_id)) return;
+function onOrganizationConnected(organizationId) {
+    if (!organizationId || activeOrganizations.has(organizationId)) return;
     const entry = { polling: false };
-    activeOrganizations.set(organization_id, entry);
-    void pollOrganization(organization_id, entry);
+    activeOrganizations.set(organizationId, entry);
+    void pollOrganization(organizationId, entry);
 }
 
-function onOrganizationDisconnected(organization_id) {
-    activeOrganizations.delete(organization_id);
+function onOrganizationDisconnected(organizationId) {
+    activeOrganizations.delete(organizationId);
     for (const [key, { job }] of scheduledJobs) {
-        if (job.organization_id === organization_id) cancelTimer(key);
+        if (job.organizationId === organizationId) cancelTimer(key);
     }
 }
 
@@ -534,7 +534,7 @@ function stop() {
     process.off('orgConnected', onOrganizationConnected);
     process.off('orgDisconnected', onOrganizationDisconnected);
     server.shutdownHandlers?.delete(stop);
-    for (const organization_id of activeOrganizations.keys()) onOrganizationDisconnected(organization_id);
+    for (const organizationId of activeOrganizations.keys()) onOrganizationDisconnected(organizationId);
 }
 
 /**
@@ -542,20 +542,20 @@ function stop() {
  * @public
  * @environment server
  */
-async function addToPlatformDB(organization_id, datetime) {
+async function addToPlatformDB(organizationId, datetime) {
     if (!server?.db) return;
-    console.log(`[@cocreate/cron] Adding cron job reference to platform DB for org ${organization_id}`);
+    console.log(`[@cocreate/cron] Adding cron job reference to platform DB for org ${organizationId}`);
 
     try {
         await server.db.execute({
             method: 'db.object.read',
             array: 'organizations',
-            object: { uuid: organization_id, nextCron: datetime },
-            organization_id: server.organization_id
+            object: { uuid: organizationId, nextCron: datetime },
+            organizationId: server.organizationId
         });
-        console.log(`[@cocreate/cron] Platform DB updated for org ${organization_id}`);
+        console.log(`[@cocreate/cron] Platform DB updated for org ${organizationId}`);
     } catch (error) {
-        console.error(`[@cocreate/cron] Error updating platform DB for org ${organization_id}:`, error);
+        console.error(`[@cocreate/cron] Error updating platform DB for org ${organizationId}:`, error);
     }
 }
 
@@ -564,20 +564,20 @@ async function addToPlatformDB(organization_id, datetime) {
  * @public
  * @environment server
  */
-async function findNextCronJob(organization_id) {
+async function findNextCronJob(organizationId) {
     if (!server?.db) return;
-    console.log(`[@cocreate/cron] Finding next cron job for org ${organization_id}`);
+    console.log(`[@cocreate/cron] Finding next cron job for org ${organizationId}`);
 
     try {
         const nextJob = await server.db.execute({
             method: 'db.object.read',
             array: 'cron-job',
             filter: {
-                query: { organization_id },
+                query: { organizationId },
                 sort: [{ key: 'datetime', direction: 'asc' }],
                 limit: 1
             },
-            organization_id
+            organizationId
         });
 
         if (nextJob && nextJob.object && nextJob.object.length > 0) {
@@ -585,7 +585,7 @@ async function findNextCronJob(organization_id) {
             scheduleCronJob({ ...nextJob.object[0], nextExecutionTime: datetime });
         }
     } catch (error) {
-        console.error(`[@cocreate/cron] Error finding next cron job for org ${organization_id}:`, error);
+        console.error(`[@cocreate/cron] Error finding next cron job for org ${organizationId}:`, error);
     }
 }
 

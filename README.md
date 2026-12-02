@@ -53,7 +53,7 @@ Cron discovers scheduled jobs by polling CoCreateDB for the organizations active
 - **UTC-First Scheduling** — Performs scheduling calculations in UTC while supporting localized execution using IANA time zones.
 - **End-of-Month Support** — Supports `"L"` and `"end-of-month"` keywords, including leap-year awareness.
 - **Database polling** — Reads scheduled jobs on startup and every five minutes.
-- **Cluster Safe** — Coordinates execution using `organization_id`, `clusterId`, `serverId`, and `workerId` ownership to prevent duplicate execution.
+- **Cluster Safe** — Coordinates execution using `organizationId`, `clusterId`, `serverId`, and `workerId` ownership to prevent duplicate execution.
 - **Integrated Action Routing** — Executes internal server actions, webhooks, or WebSocket broadcasts through the CoCreate platform.
 
 ---
@@ -142,10 +142,10 @@ console.log(nextRun);
 await server.db.send({
 	method: "db.object.create",
 	array: "cron-job",
-	organization_id: "org_102938",
+	organizationId: "org_102938",
 	object: [
 		{
-			organization_id: "org_102938",
+			organizationId: "org_102938",
 			action: "notifications.sendDigest",
 			active: true,
 			schedule: {
@@ -244,7 +244,7 @@ Example assignment:
 	"status": "assigned",
 	"serverId": "srv_instance_84f92a",
 	"workerId": 2,
-	"organization_id": "org_30192"
+	"organizationId": "org_30192"
 }
 ```
 
@@ -275,7 +275,7 @@ Schedules a job in memory.
 ```javascript
 cronJobs.scheduleCronJob({
 	_id: "job_88a91b",
-	organization_id: "org_102",
+	organizationId: "org_102",
 	nextExecutionTime: "2026-08-01T12:00:00.000Z",
 	schedule: {}
 });
@@ -321,7 +321,7 @@ Cron submits legacy target messages as `cron.action` through `server.send`.
 
 | Variable | Default | Description |
 |----------|----------|-------------|
-| `organization_id` | — | Platform administrative organization. |
+| `organizationId` | — | Platform administrative organization. |
 | `SERVER_ID` | `default-server` | Unique server identifier. |
 | `WORKER_ID` | `standalone` | Worker process identifier. |
 
