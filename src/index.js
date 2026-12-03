@@ -343,7 +343,7 @@ async function updateCronJob(job) {
     const { uuid, nextExecutionTime, status, active, serverId, workerId } = job;
     const result = await server.db.execute({
         ...jobScope(job),
-        method: 'db.object.update',
+        execute: 'db.object.update',
         array: 'cron-job',
         object: { uuid, nextExecutionTime, status, active, serverId, workerId }
     });
@@ -364,7 +364,7 @@ async function triggerJobAction(job) {
         } else if (typeof job.action === 'string' && job.action) {
             await server.send({
                 ...jobScope(job),
-                method: 'cron.action',
+                execute: 'cron.action',
                 target: job.action,
                 data: job
             });
@@ -436,7 +436,7 @@ function scheduleCronJob(object) {
 async function pollScope(scope, isActive) {
     const result = await server.db.execute({
         ...scope,
-        method: 'db.object.read',
+        execute: 'db.object.read',
         array: 'cron-job',
         filter: { query: { active: { $ne: false } }, limit: 0 }
     });
@@ -548,7 +548,7 @@ async function addToPlatformDB(organizationId, datetime) {
 
     try {
         await server.db.execute({
-            method: 'db.object.read',
+            execute: 'db.object.read',
             array: 'organizations',
             object: { uuid: organizationId, nextCron: datetime },
             organizationId: server.organizationId
@@ -570,7 +570,7 @@ async function findNextCronJob(organizationId) {
 
     try {
         const nextJob = await server.db.execute({
-            method: 'db.object.read',
+            execute: 'db.object.read',
             array: 'cron-job',
             filter: {
                 query: { organizationId },

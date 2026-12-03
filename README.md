@@ -140,7 +140,7 @@ console.log(nextRun);
 
 ```javascript
 await server.db.send({
-	method: "db.object.create",
+	execute: "db.object.create",
 	array: "cron-job",
 	organizationId: "org_102938",
 	object: [
