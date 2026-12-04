@@ -490,7 +490,7 @@ async function pollOrganization(organizationId, entry) {
             if (typeof storage !== 'string' || !storage || typeof database !== 'string' || !database) return;
             scopes.set(JSON.stringify([storage, database]), { organizationId, storage, database });
         }
-        if (organizationId === (server.organizationId ?? server.uuid)) {
+        if (organizationId === server.organizationId) {
             addScope(server.db.config?.storage ?? 'production', server.db.config?.database ?? 'app');
         }
         for (const host of Array.isArray(organization.host) ? organization.host : []) {
@@ -589,7 +589,7 @@ async function findNextCronJob(organizationId) {
     }
 }
 
-function init(Server) {
+async function init(Server) {
     if (!Server?.db?.execute || !Server.db.getOrganization) throw new Error('Cron requires Server.db.');
     if (interval) return cron;
     server = Server;
