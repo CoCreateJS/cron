@@ -322,7 +322,7 @@ Cron submits legacy target messages as `cron.action` through `server.send`.
 | Variable | Default | Description |
 |----------|----------|-------------|
 | `organizationId` | — | Platform administrative organization. |
-| `SERVER_ID` | `default-server` | Unique server identifier. |
+| `serverId` | `default-server` | Unique server identifier. |
 | `WORKER_ID` | `standalone` | Worker process identifier. |
 
 ---
