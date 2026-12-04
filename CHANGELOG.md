@@ -1,3 +1,21 @@
+# [3.0.0](https://github.com/CoCreateJS/cron/compare/v2.0.2...v3.0.0) (2026-12-04)
+
+
+* feat!: use camelCase identity fields ([337f5e2](https://github.com/CoCreateJS/cron/commit/337f5e2419ea0e455d33c9ff47293288e04c0a01))
+
+
+### Bug Fixes
+
+* align CRUD methods with DB namespace ([688d0ec](https://github.com/CoCreateJS/cron/commit/688d0ecf6cc91d087747ca541219acc283847301))
+* **cron:** use platform organizationId for scopes ([6c00fd2](https://github.com/CoCreateJS/cron/commit/6c00fd2a365fd55d6a41701f6051493b08ca80f9))
+* standardize execute database payloads ([d2273b2](https://github.com/CoCreateJS/cron/commit/d2273b2100337511c36d5a953429a6ce16eb54ab))
+* use the server event interface for scheduled actions ([b618fa5](https://github.com/CoCreateJS/cron/commit/b618fa5cb030dd2be8fab5a1244fb6a74fc30a02))
+
+
+### BREAKING CHANGES
+
+* Replace organization_id and user_id contracts with organizationId and userId.
+
 ## [2.0.2](https://github.com/CoCreateJS/cron/compare/v2.0.1...v2.0.2) (2026-11-07)
 
 
