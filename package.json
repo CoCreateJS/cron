@@ -1,20 +1,19 @@
 {
   "name": "@cocreate/cron",
   "version": "3.0.0",
-  "description": "A distributed server-side cron scheduler and orchestrator for CoCreate Server.",
+  "description": "Distributed, tenant-aware server-side cron scheduler for recurring jobs and workflow execution across CoCreate clusters.",
   "keywords": [
+    "javascript",
+    "nodejs",
     "cron",
-    "cron-scheduler",
     "scheduler",
-    "orchestrator",
-    "cron-jobs",
-    "low-code",
-    "realtime",
-    "realtime-framework",
-    "collaboration",
-    "shared-editing",
-    "html5-framework",
-    "javascript-framework"
+    "job-scheduler",
+    "distributed-systems",
+    "multi-tenant",
+    "workflow",
+    "task-execution",
+    "automation",
+    "cocreatejs"
   ],
   "publishConfig": {
     "access": "public"
