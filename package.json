@@ -1,6 +1,6 @@
 {
   "name": "@cocreate/cron",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Distributed, tenant-aware server-side cron scheduler for recurring jobs and workflow execution across CoCreate clusters.",
   "keywords": [
     "javascript",
